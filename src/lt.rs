@@ -2,94 +2,177 @@ use std::collections::HashMap;
 
 use kiddo::{ImmutableKdTree, SquaredEuclidean};
 
-use nalgebra::{point, Point2, Rotation2};
 use hdf5_metno as hdf5;
+use nalgebra::{Point2, Rotation2, point};
 
+use crate::io::hdf5_types::DriftMapPoint;
 use crate::io::read_hdf5;
-use crate::io::hdf5_types::{S1LightTablePoint, S2LightTablePoint, DriftMapPoint};
-use crate::random::{exp_survival_n, choice_nonexhaustive};
+use crate::random::{choice_nonexhaustive, exp_survival_n};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LTprob {
     pub sensor_id: u16,
-    pub prob     : f64,
+    pub prob: f64,
 }
 
-#[allow(non_camel_case_types)]
 pub struct S1LightTable {
-    probs: Vec<Vec<LTprob>>,
-    tree : ImmutableKdTree<f32, 3>,
+    probs: Vec<f32>,
+    sensor_id: Vec<u16>,
+    z: Vec<f32>,
+    x: Vec<f32>,
+    y: Vec<f32>,
 }
 
-#[allow(non_camel_case_types)]
 pub struct S2LightTable {
-    probs: Vec<Vec<LTprob>>,
-    tree : ImmutableKdTree<f32, 2>,
+    probs: Vec<f32>,
+    sensor_id: Vec<u16>,
+    x: Vec<f32>,
+    y: Vec<f32>,
 }
 
 pub struct DriftTable {
     points: Vec<Vec<Point2<f32>>>,
     t_aves: Vec<f64>,
-    probs : Vec<Vec<f64>>,
-    tree  : ImmutableKdTree<f32, 2>,
+    probs: Vec<Vec<f64>>,
+    tree: ImmutableKdTree<f32, 2>,
 }
-
 
 impl S1LightTable {
     pub fn from_file(filename: &str) -> hdf5::Result<Self> {
-        let data = read_hdf5::<S1LightTablePoint>(filename, "/S1/LT")?;
+        let file = hdf5::File::open(filename)?;
+        let dataset = file.dataset("/S1/LT")?;
+        let sensor_id = file.dataset("/S1/sensor_id")?.read_1d::<u16>()?.to_vec();
+        let z = read_axis(&file, "/S1/z")?;
+        let x = read_axis(&file, "/S1/x")?;
+        let y = read_axis(&file, "/S1/y")?;
 
-        let mut map : HashMap<(u32, u32, u32), Vec<LTprob>> = HashMap::new();
-        for p in data {
-            map.entry( (p.z.to_bits(), p.x.to_bits(), p.y.to_bits() ) )
-                .or_insert(Vec::with_capacity(125))
-                .push(LTprob {
-                    sensor_id: p.sensor_id,
-                    prob     : p.prob as f64,
-                });
+        let expected_shape = vec![z.len(), x.len(), y.len(), sensor_id.len()];
+        if dataset.shape() != expected_shape {
+            return Err(hdf5::Error::Internal(format!(
+                "Unexpected shape for /S1/LT: got {:?}, expected {:?}",
+                dataset.shape(),
+                expected_shape,
+            )));
         }
-        let mut points = Vec::with_capacity(map.len());
-        let mut probs  = Vec::with_capacity(map.len());
-        for ((z, x, y), v) in map {
-            points.push([f32::from_bits(z), f32::from_bits(x), f32::from_bits(y)]);
-            probs .push(v);
+        if sensor_id.is_empty() {
+            return Err(hdf5::Error::Internal(
+                "The light table contains no S1 sensors".to_owned(),
+            ));
         }
-        let tree = ImmutableKdTree::new_from_slice(&points);
-        Ok(Self{probs, tree})
+        let probs = dataset.read_raw::<f32>()?;
+
+        Ok(Self {
+            probs,
+            sensor_id,
+            z,
+            x,
+            y,
+        })
     }
 
-    pub fn get(&self, z: f32, x: f32, y: f32) -> &Vec<LTprob> {
-        let index = self.tree.nearest_one::<SquaredEuclidean>(&[z, x, y]).item;
-        self.probs.get(index as usize).unwrap()
+    pub fn get(&self, z: f32, x: f32, y: f32) -> &[f32] {
+        let offset = self.offset(z, x, y);
+        &self.probs[offset..offset + self.sensor_id.len()]
+    }
+
+    pub fn iter(&self, z: f32, x: f32, y: f32) -> impl Iterator<Item = LTprob> + '_ {
+        self.sensor_id
+            .iter()
+            .zip(self.get(z, x, y).iter())
+            .filter_map(|(&sensor_id, &prob)| {
+                (prob > 0.0).then_some(LTprob {
+                    sensor_id,
+                    prob: prob as f64,
+                })
+            })
+    }
+
+    fn offset(&self, z: f32, x: f32, y: f32) -> usize {
+        let z = nearest_bin(z, &self.z);
+        let x = nearest_bin(x, &self.x);
+        let y = nearest_bin(y, &self.y);
+        ((z * self.x.len() + x) * self.y.len() + y) * self.sensor_id.len()
     }
 }
 
 impl S2LightTable {
     pub fn from_file(filename: &str) -> hdf5::Result<Self> {
-        let data = read_hdf5::<S2LightTablePoint>(filename, "/S2/LT")?;
+        let file = hdf5::File::open(filename)?;
+        let dataset = file.dataset("/S2/LT")?;
+        let sensor_id = file.dataset("/S2/sensor_id")?.read_1d::<u16>()?.to_vec();
+        let x = read_axis(&file, "/S2/x")?;
+        let y = read_axis(&file, "/S2/y")?;
 
-        let mut map : HashMap<(u32, u32), Vec<LTprob>> = HashMap::new();
-        for p in data {
-            map.entry( (p.x.to_bits(), p.y.to_bits() ) )
-                .or_insert(Vec::with_capacity(125))
-                .push(LTprob {
-                    sensor_id: p.sensor_id,
-                    prob     : p.prob as f64,
-                });
+        let expected_shape = vec![x.len(), y.len(), sensor_id.len()];
+        if dataset.shape() != expected_shape {
+            return Err(hdf5::Error::Internal(format!(
+                "Unexpected shape for /S2/LT: got {:?}, expected {:?}",
+                dataset.shape(),
+                expected_shape,
+            )));
         }
-        let mut points = Vec::with_capacity(map.len());
-        let mut probs  = Vec::with_capacity(map.len());
-        for ((x, y), v) in map {
-            points.push([f32::from_bits(x), f32::from_bits(y)]);
-            probs .push(v);
+        if sensor_id.is_empty() {
+            return Err(hdf5::Error::Internal(
+                "The light table contains no S2 sensors".to_owned(),
+            ));
         }
-        let tree = ImmutableKdTree::new_from_slice(&points);
-        Ok(Self{probs, tree})
+        let probs = dataset.read_raw::<f32>()?;
+
+        Ok(Self {
+            probs,
+            sensor_id,
+            x,
+            y,
+        })
     }
 
-    pub fn get(&self, x: f32, y: f32) -> &Vec<LTprob> {
-        let index = self.tree.nearest_one::<SquaredEuclidean>(&[x, y]).item;
-        self.probs.get(index as usize).unwrap()
+    pub fn get(&self, x: f32, y: f32) -> &[f32] {
+        let offset = self.offset(x, y);
+        &self.probs[offset..offset + self.sensor_id.len()]
+    }
+
+    pub fn iter(&self, x: f32, y: f32) -> impl Iterator<Item = LTprob> + '_ {
+        self.sensor_id
+            .iter()
+            .zip(self.get(x, y).iter())
+            .filter_map(|(&sensor_id, &prob)| {
+                (prob > 0.0).then_some(LTprob {
+                    sensor_id,
+                    prob: prob as f64,
+                })
+            })
+    }
+
+    fn offset(&self, x: f32, y: f32) -> usize {
+        let x = nearest_bin(x, &self.x);
+        let y = nearest_bin(y, &self.y);
+        (x * self.y.len() + y) * self.sensor_id.len()
+    }
+}
+
+fn read_axis(file: &hdf5::File, path: &str) -> hdf5::Result<Vec<f32>> {
+    let axis = file.dataset(path)?.read_1d::<f32>()?.to_vec();
+    if axis.is_empty() || axis.windows(2).any(|pair| pair[0] > pair[1]) {
+        return Err(hdf5::Error::Internal(format!(
+            "Axis dataset {path} is empty or not sorted"
+        )));
+    }
+    Ok(axis)
+}
+
+fn nearest_bin(value: f32, axis: &[f32]) -> usize {
+    let upper = axis.partition_point(|center| *center < value);
+    match upper {
+        0 => 0,
+        n if n == axis.len() => n - 1,
+        n => {
+            let lower = n - 1;
+            if (value - axis[lower]).abs() <= (axis[n] - value).abs() {
+                lower
+            } else {
+                n
+            }
+        }
     }
 }
 
