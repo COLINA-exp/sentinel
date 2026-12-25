@@ -1,5 +1,14 @@
 
 
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Detector {
+    Pcolina,
+    Colina,
+}
+
 pub struct SensorDB {
     pub sensor_id : Vec<u16>,
     pub channel_id: Vec<u16>,
@@ -7,6 +16,13 @@ pub struct SensorDB {
 }
 
 impl SensorDB {
+    pub fn from_detector(detector: Detector) -> SensorDB {
+        match detector {
+            Detector::Pcolina => Self::pcolina(),
+            Detector::Colina => Self::colina(),
+        }
+    }
+
     pub fn with_n_sipm_side(n_sipm_side: usize) -> SensorDB {
         let sensors_per_tile = n_sipm_side * n_sipm_side;
         let sensor_id = (0..5u16)

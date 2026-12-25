@@ -52,7 +52,8 @@ pub fn main() -> Result<()> {
 
     let ofile  = hdf5::File::create(&path.to_str().unwrap()).unwrap();
     let ofile  = Rc::new(ofile);
-    let nsens  = 125_usize;
+    let sensor_db = SensorDB::from_detector(conf.detector);
+    let nsens  = sensor_db.sensor_id.len();
     let ntime  = (conf.buffer_size_mus / conf.sampling_time_mus).ceil() as usize;
     let shape  = vec![nsens, ntime];
 
@@ -60,7 +61,6 @@ pub fn main() -> Result<()> {
     let chn_writer = ScalarHdf5Writer::<u16>::new(Rc::clone(&ofile), "/Waveforms/channel_id", 1024       ).unwrap();
     let  wf_writer =  ArrayHdf5Writer::<u16>::new(Rc::clone(&ofile), "/Waveforms/adcs"      ,  128, shape).unwrap();
 
-    let sensor_db       = SensorDB::pcolina();
     let pulse_shape     = args.medium.pulse_shape(conf.sampling_time_mus);
     let dark_noise_prob = args.medium.dark_noise_prob(conf.sampling_time_mus, conf.sipm_size_mm2);
     println!("Initialization time: {:?}", timer.elapsed().as_secs_f64());

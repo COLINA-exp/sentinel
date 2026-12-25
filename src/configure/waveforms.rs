@@ -2,6 +2,8 @@ use config::{Config, ConfigError, File};
 use float_eq::float_eq;
 use serde::Deserialize;
 
+use crate::sensor_db::Detector;
+
 #[allow(non_snake_case)]
 #[derive(Debug, Deserialize, Clone)]
 pub struct Configure {
@@ -12,6 +14,7 @@ pub struct Configure {
     pub adc_per_pe       : f64,
     pub pe_sigma         : f64,
     pub pretrigger_mus   : f64,
+    pub detector          : Detector,
     pub baseline         : u16,
 }
 
