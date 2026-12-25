@@ -11,7 +11,7 @@ The repository contains four command-line programs:
 | `trajectories` | Propagate sampled electrons and write every drift point. | Field/configuration files | HDF5 `/trajectories` or whitespace-separated text |
 | `endpoints` | Propagate sampled electrons and write only start/end points. | Field/configuration files | HDF5 `/endpoints` or whitespace-separated text |
 | `detsim` | Turn ionization deposits into simulated S1/S2 SiPM hits. | MC HDF5 + light-table HDF5 | HDF5 `/MC/sensor_hits` |
-| `waveforms` | Turn SiPM hits into 125-channel digitized waveforms. | HDF5 `/MC/sensor_hits` | HDF5 `/Waveforms/*` |
+| `waveforms` | Turn SiPM hits into configurable-channel digitized waveforms. | HDF5 `/MC/sensor_hits` | HDF5 `/Waveforms/*` |
 
 The normal detector-readout pipeline is:
 
@@ -73,13 +73,6 @@ direnv allow
 ```
 
 The first activation may download flake inputs and build the environment, which might take a while. The `.envrc` runs `use flake`, so subsequent shells in this directory automatically receive the configured Rust and HDF5 environment.
-
-If `direnv` is not available, activate the same environment manually:
-
-
-```sh
-nix develop
-```
 
 ## Build
 
@@ -222,12 +215,18 @@ generator = { FromFile = "input.h5" } # reads /MC/ionization_hits positions
 2. A light-table HDF5 file containing `/S1/LT` and `/S2/LT`.
 3. A detector configuration containing all transport fields plus `lifetime` in microseconds.
 
-The repository includes [data/kr_hits.h5](data/kr_hits.h5), a small example MC file. It does not include a light-table file. The required light-table records are:
+The repository includes [data/kr_hits.h5](data/kr_hits.h5), a small example MC file. It does not include a light-table file. Sentinel reads the dense light-table format produced by COLINA:
 
 ```text
-/S1/LT: sensor_id, z, x, y, nevt, prob
-/S2/LT: sensor_id, x, y, nevt, prob
+/S1/LT: float32[z, x, y, sensor]
+/S1/sensor_id: uint16[sensor]
+/S1/z, /S1/x, /S1/y: float32 bin centers
+/S2/LT: float32[x, y, sensor]
+/S2/sensor_id: uint16[sensor]
+/S2/x, /S2/y: float32 bin centers
 ```
+
+The reader selects the nearest bin center and reads only that bin's sensor slice. The `LT` values are probabilities per primary photon, so `detsim` uses them directly.
 
 The input ionization records are:
 
@@ -288,6 +287,8 @@ just release waveforms \
   --threads 8
 ```
 
+Set `detector = "colina"` in the electronics configuration for the full COLINA light table (`500` sensors), or `detector = "pcolina"` for pCOLINA (`125` sensors).
+
 The electronics configuration contains:
 
 | Key | Meaning |
@@ -295,18 +296,19 @@ The electronics configuration contains:
 | `buffer_size_mus` | Waveform duration, in microseconds. |
 | `sampling_time_mus` | Sampling interval, in microseconds. |
 | `sipm_size_mm2` | SiPM active area used for dark-noise probability. |
+| `detector` | Detector layout: `colina` gives 500 channels and `pcolina` gives 125. |
 | `noise_std` | White-noise standard deviation. |
 | `adc_per_pe` | ADC scale per photoelectron. |
 | `pe_sigma` | Relative gain spread. |
 | `pretrigger_mus` | Time before the trigger, in microseconds. |
 | `baseline` | `u16` pedestal value. |
 
-The buffer duration must be a multiple of the sampling interval. The supplied configuration produces `6250` samples per channel (`100 µs / 0.016 µs`) for `125` fixed pCOLINA channels. The output datasets are:
+The buffer duration must be a multiple of the sampling interval. The supplied configuration produces `6250` samples per channel (`100 µs / 0.016 µs`). The output datasets are:
 
 ```text
 /Waveforms/event_id   # one u64 event ID per waveform
-/Waveforms/channel_id # 125 u16 sensor IDs, in waveform channel order
-/Waveforms/adcs       # u16 array with shape (events, 125, time samples)
+/Waveforms/channel_id # u16 sensor IDs, in waveform channel order
+/Waveforms/adcs       # u16 array with shape (events, channels, time samples)
 ```
 
 Waveform input events must also be grouped contiguously. Events with no sensor hits are absent from the input and therefore absent from the waveform output. Xenon and Argon pulse-shape data are bundled; Krypton waveform processing is not implemented.
