@@ -13,3 +13,5 @@ field_to_Vpercm = 0.01
 field_invert_z = true
 
 generator = "Volume"
+
+lifetime = 50000 # mus
