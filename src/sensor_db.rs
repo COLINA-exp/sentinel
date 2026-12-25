@@ -7,16 +7,29 @@ pub struct SensorDB {
 }
 
 impl SensorDB {
-    pub fn pcolina() -> SensorDB {
-        let sensor_id  = (0..5).flat_map(|b| (0..25).map(move |s| 1000*b + s)).collect::<Vec<_>>();
+    pub fn with_n_sipm_side(n_sipm_side: usize) -> SensorDB {
+        let sensors_per_tile = n_sipm_side * n_sipm_side;
+        let sensor_id = (0..5u16)
+            .flat_map(|b| (0..sensors_per_tile).map(move |s| 1000 * b + s as u16))
+            .collect::<Vec<_>>();
         let channel_id = (0..sensor_id.len()).map(|s| s as u16).collect();
-        let gain       = vec![1f64; 125];
-        Self{sensor_id, channel_id, gain}
+        let gain = vec![1f64; sensor_id.len()];
+        Self {
+            sensor_id,
+            channel_id,
+            gain,
+        }
+    }
+
+    pub fn pcolina() -> SensorDB {
+        Self::with_n_sipm_side(5)
+    }
+
+    pub fn colina() -> SensorDB {
+        Self::with_n_sipm_side(10)
     }
 
     pub fn get_index(&self, id: u16) -> Option<usize> {
-        self.sensor_id
-            .iter()
-            .position(|&sid| sid==id)
+        self.sensor_id.iter().position(|&sid| sid == id)
     }
 }
